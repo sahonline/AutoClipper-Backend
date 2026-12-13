@@ -42,6 +42,25 @@ curl http://127.0.0.1:27890/api/health
 # {"status":"ok","service":"auto-clipper-backend",...}
 ```
 
+### 4a. Jalankan di VM Muse (khusus uji live / Tahap 7)
+
+Di VM, key Gemini TIDAK dimasukkan manual — pakai launcher yang
+mengambil surrogate fresh dari secure vault (konektor `custom.gemini`)
+tiap kali start:
+
+```bash
+bash scripts/run-backend.sh
+# backend jalan di http://127.0.0.1:27890, GEMINI_API_KEY=<surrogate>
+```
+
+Surrogate (`hsurr:...`) bukan key asli dan tidak boleh ditulis di
+file/log/chat; sistem menukarnya dengan key asli hanya saat backend
+memanggil `generativelanguage.googleapis.com`. Bila setelah backend
+lama jalan agent kembali menulis "(fallback, tanpa API key)" padahal
+key masih aktif, restart backend lewat launcher ini (surrogate lama
+bisa kedaluwarsa). `AUTOCLIPPER_YTDLP_NOCERT=1` di launcher hanya
+untuk proxy self-signed VM — di server jangan dipakai.
+
 ## 5. Jalankan permanen (systemd)
 
 ```ini
@@ -87,4 +106,6 @@ Data job (SQLite) dan hasil render (`data/`) tidak ikut `git pull`
   aplikasi, Buffer hanya cadangan.
 - Deteksi wajah untuk skor thumbnail (butuh OpenCV/YuNet).
 - Render lengkap Cheat Clip PRO (ASS karaoke, face tracking,
-  NVENC/AMF/QSV) — render di sini potong + kanvas 1080x1920 saja.
+  NVENC/AMF/QSV) — render di sini potong + kanvas 1080x1920 saja,
+  dengan layout split facecam-atas/gameplay-bawah bila facecam
+  terdeteksi (Haar cascade, fallback full-frame bila tidak).
