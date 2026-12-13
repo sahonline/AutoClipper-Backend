@@ -232,8 +232,25 @@ def _region_is_static(grays: list, mcx: float, mcy: float,
         return False
 
 
+def _force_16x9_px(bw_rel: float, bh_rel: float, width: int, height: int) -> tuple[float, float]:
+    """Paksa kotak (relatif thd lebar/tinggi frame) jadi 16:9 dalam
+    satuan PIKSEL. BUG B (Tahap 7): penegakan lama membandingkan
+    bw/bh relatif dengan 16/9 — padahal kotak 16:9 dalam piksel pada
+    frame 1920x1080 butuh bw/bh relatif = (16/9)x(1080/1920) = 1,0.
+    Akibatnya kotak hasil deteksi jadi 3,16:1 (=(16/9)^2) dan wilayah
+    atas split diregang vertikal ~7x. Hitung di piksel, kembalikan
+    ukuran relatif."""
+    bw_px = bw_rel * width
+    bh_px = bh_rel * height
+    if bw_px / max(bh_px, 0.001) > 16 / 9:
+        bh_px = bw_px * 9 / 16
+    else:
+        bw_px = bh_px * 16 / 9
+    return bw_px / width, bh_px / height
+
+
 def detect_facecam_box(video_path: str, clip_duration: float,
-                       samples: int = 5) -> dict | None:
+                       samples: int = 5, offset: float = 0.0) -> dict | None:
     """Deteksi kotak facecam dari segmen video (Perbaikan 3).
 
     Facecam streamer biasanya overlay persegi di salah satu sudut dan
@@ -267,7 +284,11 @@ def detect_facecam_box(video_path: str, clip_duration: float,
     grays: list = []  # frame grayscale per sample, untuk cek statis
     with tempfile.TemporaryDirectory() as tmp:
         for i in range(samples):
-            t = clip_duration * (0.1 + 0.8 * i / max(samples - 1, 1))
+            # offset: bila file video adalah VOD penuh (bukan segmen
+            # terpotong), sample harus diambil dari segmen kandidat
+            # (offset + t), bukan dari detik awal video. Sebelumnya
+            # offset selalu 0 sehingga deteksi menganalisis intro.
+            t = offset + clip_duration * (0.1 + 0.8 * i / max(samples - 1, 1))
             frame_file = str(Path(tmp) / f"f{i}.jpg")
             proc = subprocess.run(
                 ["ffmpeg", "-y", "-v", "error", "-ss", str(round(t, 2)),
@@ -318,18 +339,22 @@ def detect_facecam_box(video_path: str, clip_duration: float,
     if _region_is_static(grays, mcx, mcy, mw, mh, width, height):
         return None
     # Perbesar kotak wajah jadi kotak facecam (overlay ~1,7x wajah),
-    # paksa rasio 16:9, lalu jepit ke dalam frame.
-    bw, bh = mw * 1.7, mh * 1.7
-    if bw / max(bh, 0.001) > 16 / 9:
-        bh = bw * 9 / 16
-    else:
-        bw = bh * 16 / 9
+    # paksa rasio 16:9 DALAM PIKSEL (lihat _force_16x9_px), lalu
+    # jepit ke dalam frame.
+    bw, bh = _force_16x9_px(mw * 1.7, mh * 1.7, width, height)
     if bw * bh > 0.45:  # kotak terlalu besar untuk facecam
         return None
     x = int(max(0, min(width - 1, (mcx - bw / 2) * width)))
     y = int(max(0, min(height - 1, (mcy - bh / 2) * height)))
     w = int(min(bw * width, width - x))
     h = int(min(bh * height, height - y))
+    # Jepit ke tepi frame (kotak di sudut) bisa mengubah rasio:
+    # paksa kembali 16:9 dengan mengecilkan sisi yang kelebihan.
+    # Tanpa ini kotak sudut jadi ~1,75:1 (terukur di segmen c1).
+    if w / max(h, 1) > 16 / 9:
+        w = int(h * 16 / 9)
+    else:
+        h = int(w * 9 / 16)
     if w < 80 or h < 45:
         return None
     return {"x": x, "y": y, "w": w, "h": h}
@@ -354,17 +379,49 @@ def build_video_filter(facecam_box: dict | None) -> str:
             "crop=1080:1920,format=yuv420p")
 
 
+def _offset_seek(raw_duration: float, clip_duration: float,
+                 start: float) -> tuple[float, float] | None:
+    """Hitung (-ss sebelum -i, -ss sesudah -i) untuk encode_clip.
+
+    Bila file mentah sudah seukuran klip (download-sections berhasil
+    memotong), kembalikan None — jangan geser, nanti dobel.
+    Bila file mentah jauh lebih panjang dari klip (VOD live: selisih
+    > 5 detik — download-sections tidak memotong, file = video penuh
+    mulai detik 0), geser ke detik start: fast-seek ke keyframe
+    sebelum (start-30), lalu accurate-seek sisanya (maks 30 detik
+    decode) supaya potongan tepat di detik start.
+    BUG A (Tahap 7): tanpa -ss, output berisi detik awal video
+    meski kandidatnya di menit ke-16."""
+    if raw_duration <= 0 or raw_duration - clip_duration <= 5:
+        return None
+    input_seek = max(0.0, start - 30.0)
+    return (input_seek, start - input_seek)
+
+
 def encode_clip(raw_file: str, start: float, end: float, output_path: str,
-                facecam_box: dict | None = None) -> dict:
+                facecam_box: dict | None = None,
+                seek: tuple[float, float] | None = None) -> dict:
     """Encode segmen mentah jadi klip 1080x1920. Kembalikan info hasil:
     {"path", "layout", "facecam_box"}. Dipisah dari download agar
-    bisa dites dengan video sintetis tanpa jaringan."""
+    bisa dites dengan video sintetis tanpa jaringan.
+
+    `seek` (dari _offset_seek, bila sudah dihitung pemanggil) atau
+    dihitung di sini dari durasi file mentah: bila file mentah jauh
+    lebih panjang dari klip, geser ke detik start sebelum encode."""
     import os
     duration = max(1, int(end) - int(start))
     tmp_path = output_path + ".tmp.mp4"
     layout = "split_top_cam" if facecam_box else "full_frame"
-    cmd = [
-        "ffmpeg", "-y", "-i", raw_file,
+    if seek is None:
+        raw_info = probe_video(raw_file)
+        seek = _offset_seek(raw_info.get("duration") or 0, duration, start)
+    cmd = ["ffmpeg", "-y"]
+    if seek is not None:
+        cmd += ["-ss", str(round(seek[0], 2))]
+    cmd += ["-i", raw_file]
+    if seek is not None:
+        cmd += ["-ss", str(round(seek[1], 2))]
+    cmd += [
         "-t", str(duration),
         "-filter_complex", build_video_filter(facecam_box),
         "-c:v", "libx264", "-preset", "veryfast", "-crf", "22",
@@ -409,14 +466,19 @@ def render_clip_simple(source_url: str, start: float, end: float, output_path: s
         raise RuntimeError("Segmen gagal diunduh")
     raw_file = raw[0]
     try:
-        # Potong ke durasi klip (end-start): file mentah dari
-        # --download-sections pada VOD live bisa jauh lebih panjang dari
-        # segmen yang diminta (Tahap 7: 2208 detik untuk klip 30 detik),
-        # dan tanpa -t FFmpeg meng-encode semuanya — lambat dan hasilnya
-        # bukan klip 30 detik. File mentah dimulai di detik start.
+        # File mentah dari --download-sections pada VOD live bisa jauh
+        # lebih panjang dari segmen yang diminta (Tahap 7: 2208 detik
+        # untuk klip 30 detik) karena VOD tidak terpotong — file itu
+        # video penuh mulai detik 0, BUKAN segmen mulai detik start
+        # (komentar lama yang mengklaim sebaliknya itu salah).
+        # Maka: ukur durasi, hitung seek sekali, pakai untuk deteksi
+        # facecam (sample dari segmen yang benar) dan encode.
         duration = max(1, int(end) - int(start))
-        facecam_box = detect_facecam_box(raw_file, duration)
-        return encode_clip(raw_file, start, end, output_path, facecam_box)
+        raw_info = probe_video(raw_file)
+        seek = _offset_seek(raw_info.get("duration") or 0, duration, start)
+        offset = start if seek is not None else 0.0
+        facecam_box = detect_facecam_box(raw_file, duration, offset=offset)
+        return encode_clip(raw_file, start, end, output_path, facecam_box, seek=seek)
     finally:
         if os.path.exists(raw_file):
             os.remove(raw_file)
