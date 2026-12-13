@@ -11,8 +11,10 @@ import os
 from typing import Annotated
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException
+from fastapi.responses import FileResponse
 
 from ..database import connect
+from ..pipeline import CLIP_RANGES
 from ..worker import render_selected, run_job
 from ..schemas import (
     CandidateOut,
@@ -20,8 +22,12 @@ from ..schemas import (
     JobCreate,
     JobOut,
     JobSelect,
+    ThumbnailGenerateRequest,
+    ThumbnailOut,
+    ThumbnailSelectRequest,
+    TrimRequest,
 )
-from .. import store
+from .. import store, thumbnail as thumbnail_mod
 
 router = APIRouter(prefix="/api/v1/jobs", tags=["jobs"])
 
@@ -88,6 +94,93 @@ def select_clips(job_id: str, payload: JobSelect,
         store.save_editor_settings(conn, job_id, payload.editor_settings)
     return store.update_job(conn, job_id, status="selected",
                             stage="selected", message="Klip terpilih disimpan") or job
+
+
+@router.post("/{job_id}/candidates/{candidate_id}/trim", response_model=CandidateOut)
+def trim_candidate(job_id: str, candidate_id: str, payload: TrimRequest,
+                   _auth: None = Depends(verify_token), conn=Depends(_conn)):
+    """Tahap 4 — geser start/end kandidat (Step 2 Ruang). Validasi
+    aturan durasi spek §2.5; di luar itu 422."""
+    job = store.get_job(conn, job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Job tidak ditemukan")
+    min_s, max_s, _ = CLIP_RANGES.get(job["duration_pref"], CLIP_RANGES["30s"])
+    dur = payload.end_seconds - payload.start_seconds
+    if payload.start_seconds < 0 or dur < min_s or dur > max_s:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Durasi klip harus {min_s}-{max_s} detik untuk {job['duration_pref']}",
+        )
+    updated = store.update_candidate_range(
+        conn, job_id, candidate_id, payload.start_seconds, payload.end_seconds)
+    if updated is None:
+        raise HTTPException(status_code=404, detail="Kandidat tidak ditemukan")
+    return updated
+
+
+def _thumb_dir(job_id: str):
+    from pathlib import Path
+    return Path(__file__).resolve().parent.parent.parent / "data" / "thumbnails" / job_id
+
+
+@router.post("/{job_id}/thumbnails", response_model=list[ThumbnailOut])
+def generate_thumbnails(job_id: str, payload: ThumbnailGenerateRequest,
+                        _auth: None = Depends(verify_token), conn=Depends(_conn)):
+    """Tahap 4 — buat 3 varian thumbnail dari MP4 HASIL RENDER
+    (bukan dari sumber YouTube)."""
+    from pathlib import Path
+
+    job = store.get_job(conn, job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Job tidak ditemukan")
+    render = (Path(__file__).resolve().parent.parent.parent / "data" / "renders"
+              / job_id / f"{payload.clip_id}.mp4")
+    if not render.exists():
+        raise HTTPException(status_code=404,
+                            detail="File render belum ada — render klip dulu")
+    title = payload.title or job["video_title"] or "MOMEN VIRAL"
+    try:
+        variants = thumbnail_mod.generate_thumbnails(str(render), title, _thumb_dir(job_id))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Gagal buat thumbnail: {exc}") from exc
+    return [ThumbnailOut(**v, url=f"/api/v1/jobs/{job_id}/thumbnails/{v['variant']}") for v in variants]
+
+
+@router.get("/{job_id}/thumbnails", response_model=list[ThumbnailOut])
+def list_thumbnails(job_id: str, _auth: None = Depends(verify_token), conn=Depends(_conn)):
+    if store.get_job(conn, job_id) is None:
+        raise HTTPException(status_code=404, detail="Job tidak ditemukan")
+    manifest = thumbnail_mod.read_manifest(_thumb_dir(job_id))
+    if not manifest:
+        return []
+    return [ThumbnailOut(**v, url=f"/api/v1/jobs/{job_id}/thumbnails/{v['variant']}")
+            for v in manifest["variants"]]
+
+
+@router.get("/{job_id}/thumbnails/{variant}")
+def get_thumbnail_file(job_id: str, variant: str,
+                       _auth: None = Depends(verify_token), conn=Depends(_conn)):
+    if store.get_job(conn, job_id) is None:
+        raise HTTPException(status_code=404, detail="Job tidak ditemukan")
+    path = _thumb_dir(job_id) / f"thumb-{variant}.png"
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="Varian thumbnail tidak ditemukan")
+    return FileResponse(path, media_type="image/png")
+
+
+@router.post("/{job_id}/thumbnails/select")
+def select_thumbnail(job_id: str, payload: ThumbnailSelectRequest,
+                     _auth: None = Depends(verify_token), conn=Depends(_conn)):
+    import json
+
+    if store.get_job(conn, job_id) is None:
+        raise HTTPException(status_code=404, detail="Job tidak ditemukan")
+    manifest = thumbnail_mod.read_manifest(_thumb_dir(job_id))
+    if not manifest or payload.variant not in {v["variant"] for v in manifest["variants"]}:
+        raise HTTPException(status_code=404, detail="Varian thumbnail tidak ditemukan")
+    manifest["selected"] = payload.variant
+    (_thumb_dir(job_id) / "thumbnails.json").write_text(json.dumps(manifest, indent=2))
+    return {"job_id": job_id, "selected": payload.variant}
 
 
 @router.get("/{job_id}/editor-settings", response_model=EditorSettings)
