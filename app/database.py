@@ -52,6 +52,17 @@ CREATE TABLE IF NOT EXISTS editor_settings (
     settings_json TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS publish_jobs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_id TEXT NOT NULL REFERENCES jobs(job_id),
+    platform TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'ready',
+    schedule_at TEXT,
+    result_url TEXT,
+    error TEXT,
+    updated_at TEXT NOT NULL,
+    UNIQUE(job_id, platform)
+);
 """
 
 AGENT_NAMES = [
