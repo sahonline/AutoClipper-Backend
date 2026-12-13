@@ -54,8 +54,33 @@ def test_model_default_bisa_diubah_env(monkeypatch):
     assert agents.model_name() == "gemini-3.8-flash"
 
 
+def test_gemini_client_tahan_no_proxy_ipv6(monkeypatch):
+    # Regresi Tahap 7: NO_PROXY VM berisi "[::1]" — httpx.Client()
+    # polos melempar InvalidURL saat membangun mounts dari env.
+    # Dengan proxy eksplisit, client harus terbentuk tanpa error.
+    monkeypatch.setenv("NO_PROXY", "[::1],localhost")
+    monkeypatch.setenv("no_proxy", "[::1],localhost")
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy:3128")
+    client = agents._gemini_client(10)
+    client.close()
+
+
 def test_transcript_block_dibatasi():
+    # Perbaikan 1: 500 baris -> 400 baris, tapi diambil MERATA ke
+    # seluruh durasi (stride), bukan 400 baris pertama saja.
     lines = [TranscriptLine(start=float(i), end=float(i + 1), text=f"kata {i}") for i in range(500)]
     block = agents.transcript_block(lines)
     assert block.count("\n") == 399  # 400 baris
-    assert "kata 0" in block and "kata 499" not in block
+    assert "kata 0" in block and "kata 498" in block  # awal DAN akhir tercakup
+
+
+def test_transcript_block_mencakup_seluruh_video_panjang():
+    # Transkrip video 36:49 (2209 baris 1 detik) -> block tetap 400
+    # baris, tapi awal, tengah, dan akhir semuanya terwakili.
+    lines = [TranscriptLine(start=float(i), end=float(i + 1), text=f"kata {i}")
+             for i in range(2209)]
+    block = agents.transcript_block(lines)
+    assert block.count("\n") == 399
+    assert "0 | kata 0" in block
+    assert "1104 | kata 1104" in block  # tengah video terwakili
+    assert "2203 | kata 2203" in block  # akhir video terwakili
