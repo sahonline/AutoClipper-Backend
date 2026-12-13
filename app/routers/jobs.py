@@ -27,6 +27,7 @@ from ..schemas import (
     ThumbnailSelectRequest,
     TrimRequest,
 )
+from .. import export as export_mod
 from .. import store, thumbnail as thumbnail_mod
 
 router = APIRouter(prefix="/api/v1/jobs", tags=["jobs"])
@@ -227,6 +228,82 @@ def get_results(job_id: str, _auth: None = Depends(verify_token), conn=Depends(_
                           "download_url": f"/api/v1/jobs/{job_id}/results/{f.name}"})
     return {"job_id": job_id, "status": job["status"], "clips": clips, "zip_url": None,
             "note": "Render sederhana Tahap 2b — tanpa ASS/face tracking"}
+
+
+@router.get("/{job_id}/results/{filename}")
+def download_result_file(job_id: str, filename: str,
+                         _auth: None = Depends(verify_token), conn=Depends(_conn)):
+    """Tahap 5 — unduh 1 MP4 hasil render."""
+    from pathlib import Path
+
+    if store.get_job(conn, job_id) is None:
+        raise HTTPException(status_code=404, detail="Job tidak ditemukan")
+    if "/" in filename or ".." in filename:
+        raise HTTPException(status_code=400, detail="Nama file tidak valid")
+    path = (Path(__file__).resolve().parent.parent.parent / "data" / "renders"
+            / job_id / filename)
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="File hasil tidak ditemukan")
+    return FileResponse(path, media_type="video/mp4", filename=filename)
+
+
+def _export_dir():
+    from pathlib import Path
+    return Path(__file__).resolve().parent.parent.parent / "data" / "exports"
+
+
+@router.post("/{job_id}/export")
+def create_export(job_id: str, _auth: None = Depends(verify_token), conn=Depends(_conn)):
+    """Tahap 5 — buat ZIP hasil (MP4 + thumbnail terpilih + metadata).
+    ZIP aman 24 jam."""
+    from pathlib import Path
+
+    job = store.get_job(conn, job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Job tidak ditemukan")
+    base = Path(__file__).resolve().parent.parent.parent / "data"
+    export_mod.cleanup_old_exports(_export_dir())
+    settings = store.get_editor_settings(conn, job_id)
+    candidates = store.list_candidates(conn, job_id)
+    metadata = {
+        "video_title": job["video_title"],
+        "source_url": job["source_url"],
+        "title": settings.hook_title or job["video_title"] or "",
+        "subtitle_style": settings.subtitle_style,
+        "streamer_layout": settings.streamer_layout,
+        "clips": [
+            {"id": c["id"], "title": c["title"], "start_seconds": c["start_seconds"],
+             "end_seconds": c["end_seconds"], "score": c["score"], "selected": c["selected"]}
+            for c in candidates
+        ],
+    }
+    try:
+        zip_path = export_mod.build_export_zip(
+            job_id, base / "renders" / job_id, base / "thumbnails" / job_id,
+            metadata, _export_dir())
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return {"job_id": job_id,
+            "zip_url": f"/api/v1/jobs/{job_id}/export",
+            "size_bytes": zip_path.stat().st_size,
+            "expires_in_hours": export_mod.RETENTION_HOURS}
+
+
+@router.get("/{job_id}/export")
+def download_export(job_id: str, _auth: None = Depends(verify_token), conn=Depends(_conn)):
+    """Tahap 5 — unduh ZIP hasil. 410 bila sudah kedaluwarsa (>24 jam)."""
+    if store.get_job(conn, job_id) is None:
+        raise HTTPException(status_code=404, detail="Job tidak ditemukan")
+    export_mod.cleanup_old_exports(_export_dir())
+    zip_path = _export_dir() / f"{job_id}.zip"
+    if not zip_path.exists():
+        raise HTTPException(status_code=404,
+                            detail="ZIP belum dibuat — panggil POST /export dulu")
+    if export_mod.is_expired(zip_path):
+        zip_path.unlink(missing_ok=True)
+        raise HTTPException(status_code=410, detail="ZIP kedaluwarsa (>24 jam) — buat ulang")
+    return FileResponse(zip_path, media_type="application/zip",
+                        filename=f"autoclipper-{job_id}.zip")
 
 
 @router.post("/{job_id}/cancel", response_model=JobOut)
