@@ -3,7 +3,18 @@
 Backend untuk APK Auto Clipper. Python + FastAPI + SQLite.
 APK di HP cuma remote + monitor; backend di server/VM yang kerja.
 
-## Status: Tahap 3 lima agent Gemini selesai di workspace (18 tes lolos; live fallback tanpa API key terbukti)
+## Status: Tahap 4 selesai, ter-push ke GitHub (21 tes lolos)
+
+Tahap 4 backend: `app/thumbnail.py` — 3 varian thumbnail 9:16 dari
+MP4 HASIL RENDER (frame asli, hanya teks komik + garis kecepatan),
+V1 tanpa teks, V2 frame terbaik + teks, V3 frame kedua + teks;
+skor frame terang + detail (tanpa deteksi wajah di v1). Endpoint
+`POST /thumbnails`, `GET /thumbnails`, `GET /thumbnails/{variant}`,
+`POST /thumbnails/select`, dan `POST /candidates/{id}/trim` (geser
+start/end, validasi durasi spek §2.5). Tes: video sintetis testsrc
+→ 3 PNG 1080x1920 + manifest; trim 10 detik untuk 30s ditolak 422.
+
+## Status lama: Tahap 3 lima agent Gemini selesai di workspace (18 tes lolos; live fallback tanpa API key terbukti)
 
 Tahap 3: `app/agents.py` — SOP permanen per agent + surat tugas
 otomatis per job dari Koordinator. Analis Momen (6 klip + score
