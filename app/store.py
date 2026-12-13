@@ -126,6 +126,29 @@ def list_candidates(conn: sqlite3.Connection, job_id: str) -> list[dict]:
     ]
 
 
+def update_candidate_range(conn: sqlite3.Connection, job_id: str, candidate_id: str,
+                           start_seconds: int, end_seconds: int) -> dict | None:
+    """Tahap 4 — geser start/end kandidat (Step 2 Ruang). Kembalikan
+    kandidat baru, atau None bila id tidak ditemukan."""
+    conn.execute(
+        "UPDATE candidates SET start_seconds = ?, end_seconds = ?"
+        " WHERE job_id = ? AND id = ?",
+        (start_seconds, end_seconds, job_id, candidate_id),
+    )
+    conn.commit()
+    rows = conn.execute(
+        "SELECT * FROM candidates WHERE job_id = ? AND id = ?", (job_id, candidate_id)
+    ).fetchall()
+    if not rows:
+        return None
+    r = rows[0]
+    return {
+        "id": r["id"], "title": r["title"], "start_seconds": r["start_seconds"],
+        "end_seconds": r["end_seconds"], "score": r["score"], "quote": r["quote"],
+        "selected": bool(r["selected"]), "is_sample": bool(r["is_sample"]),
+    }
+
+
 def select_candidates(conn: sqlite3.Connection, job_id: str, selected_ids: list[str]) -> None:
     conn.execute("UPDATE candidates SET selected = 0 WHERE job_id = ?", (job_id,))
     for cid in selected_ids:
