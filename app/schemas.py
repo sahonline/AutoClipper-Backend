@@ -61,6 +61,29 @@ class JobSelect(BaseModel):
     editor_settings: EditorSettings | None = None
 
 
+class TrimRequest(BaseModel):
+    """Tahap 4 — geser start/end kandidat (Step 2)."""
+    start_seconds: int
+    end_seconds: int
+
+
+class ThumbnailGenerateRequest(BaseModel):
+    clip_id: str
+    title: str | None = None
+
+
+class ThumbnailOut(BaseModel):
+    variant: str
+    file: str
+    score: float
+    with_text: bool
+    url: str
+
+
+class ThumbnailSelectRequest(BaseModel):
+    variant: str
+
+
 class PublishRequest(BaseModel):
     platforms: list[str] = Field(default_factory=list)
     schedule_at: str | None = None
