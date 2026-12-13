@@ -22,6 +22,7 @@ from ..schemas import (
     JobCreate,
     JobOut,
     JobSelect,
+    PublishRequest,
     ThumbnailGenerateRequest,
     ThumbnailOut,
     ThumbnailSelectRequest,
@@ -316,8 +317,66 @@ def cancel_job(job_id: str, _auth: None = Depends(verify_token), conn=Depends(_c
 
 
 @router.post("/{job_id}/publish")
-def publish_job(job_id: str, _auth: None = Depends(verify_token), conn=Depends(_conn)):
-    # STUB Tahap 2a: publish sungguhan di Tahap 6.
+def publish_job(job_id: str, payload: PublishRequest,
+                _auth: None = Depends(verify_token), conn=Depends(_conn)):
+    """Tahap 6 (P1) — buat rencana publish per platform. Backend
+    menyiapkan file + metadata + jadwal; upload-nya lewat jalur
+    utama tiap platform (Studio/Page/aplikasi), bukan API otomatis."""
+    from .. import publish as publish_mod
+
+    job = store.get_job(conn, job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Job tidak ditemukan")
+    try:
+        platforms = publish_mod.validate_platforms(payload.platforms)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    settings = store.get_editor_settings(conn, job_id)
+    plan = publish_mod.build_plan(
+        job, settings.model_dump(), platforms, payload.schedule_at,
+        payload.thumbnail_variant)
+    store.create_publish_plan(conn, job_id, plan)
+    return {"job_id": job_id, "plan": plan,
+            "note": "Publish utama lewat jalur tiap platform; Buffer hanya cadangan",
+            "buffer_available": publish_mod.buffer_available()}
+
+
+@router.get("/{job_id}/publish")
+def get_publish_status(job_id: str, _auth: None = Depends(verify_token),
+                       conn=Depends(_conn)):
     if store.get_job(conn, job_id) is None:
         raise HTTPException(status_code=404, detail="Job tidak ditemukan")
-    raise HTTPException(status_code=501, detail="Publish belum aktif — Tahap 6")
+    return {"job_id": job_id, "platforms": store.list_publish(conn, job_id)}
+
+
+@router.post("/{job_id}/publish/{platform}/confirm")
+def confirm_publish(job_id: str, platform: str, payload: dict,
+                    _auth: None = Depends(verify_token), conn=Depends(_conn)):
+    """Tandai 1 platform sudah tayang, beserta URL hasilnya."""
+    from .. import publish as publish_mod
+
+    if store.get_job(conn, job_id) is None:
+        raise HTTPException(status_code=404, detail="Job tidak ditemukan")
+    if platform not in publish_mod.PLATFORMS:
+        raise HTTPException(status_code=422, detail=f"Platform tidak dikenal: {platform}")
+    result_url = (payload or {}).get("result_url")
+    updated = store.update_publish(conn, job_id, platform, "published", result_url)
+    if updated is None:
+        raise HTTPException(status_code=404, detail="Rencana publish belum dibuat")
+    return {"job_id": job_id, **updated}
+
+
+@router.post("/{job_id}/publish/{platform}/retry")
+def retry_publish(job_id: str, platform: str,
+                  _auth: None = Depends(verify_token), conn=Depends(_conn)):
+    """Retry per platform: kembalikan status failed → ready."""
+    from .. import publish as publish_mod
+
+    if store.get_job(conn, job_id) is None:
+        raise HTTPException(status_code=404, detail="Job tidak ditemukan")
+    if platform not in publish_mod.PLATFORMS:
+        raise HTTPException(status_code=422, detail=f"Platform tidak dikenal: {platform}")
+    updated = store.update_publish(conn, job_id, platform, "ready")
+    if updated is None:
+        raise HTTPException(status_code=404, detail="Rencana publish belum dibuat")
+    return {"job_id": job_id, **updated}
