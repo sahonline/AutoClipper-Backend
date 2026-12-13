@@ -119,25 +119,42 @@ Kandidat:
 """
 
 
+def _gemini_client(timeout: float) -> httpx.Client:
+    """Client httpx untuk Gemini.
+
+    Proxy HARUS diteruskan eksplisit: httpx gagal mem-parse NO_PROXY
+    bawaan VM ini (berisi alamat IPv6 dalam kurung, mis. [::1]) dan
+    melempar InvalidURL sebelum request sempat keluar (ditemukan di
+    uji live Tahap 7 — agent selalu jatuh ke fallback). Proxy eksplisit
+    membuat httpx tidak lagi membaca proxy dari env. trust_env tetap
+    True (default) supaya httpx tetap membaca SSL_CERT_FILE env yang
+    berisi CA proxy VM — bila dimatikan, verifikasi sertifikat gagal."""
+    proxy = os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy")
+    kwargs: dict = {"timeout": timeout}
+    if proxy:
+        kwargs["proxy"] = proxy
+    return httpx.Client(**kwargs)
+
+
 def call_gemini(prompt: str, timeout: float = 60.0) -> str:
     """Satu request ke Gemini, kembalikan teks mentah. Raise bila gagal."""
     key = api_key()
     if not key:
         raise RuntimeError("GEMINI_API_KEY belum dipasang di server")
     url = GEMINI_URL.format(model=model_name())
-    resp = httpx.post(
-        url,
-        headers={"x-goog-api-key": key, "Content-Type": "application/json"},
-        json={
-            "contents": [{"parts": [{"text": prompt}]}],
-            "generationConfig": {
-                "responseMimeType": "application/json",
-                "temperature": 0.7,
-                "maxOutputTokens": 4096,
+    with _gemini_client(timeout) as client:
+        resp = client.post(
+            url,
+            headers={"x-goog-api-key": key, "Content-Type": "application/json"},
+            json={
+                "contents": [{"parts": [{"text": prompt}]}],
+                "generationConfig": {
+                    "responseMimeType": "application/json",
+                    "temperature": 0.7,
+                    "maxOutputTokens": 4096,
+                },
             },
-        },
-        timeout=timeout,
-    )
+        )
     resp.raise_for_status()
     data = resp.json()
     try:
@@ -203,8 +220,18 @@ def normalize_candidates(raw: list[dict], duration_pref: str) -> list[dict]:
 
 
 def transcript_block(lines: list[TranscriptLine], limit: int = 400) -> str:
-    """Transkrip dipadatkan untuk prompt (maks ~400 baris)."""
-    return "\n".join(f"{int(ln.start)} | {ln.text}" for ln in lines[:limit])
+    """Transkrip dipadatkan untuk prompt (maks ~400 baris).
+
+    Perbaikan 1 (Tahap 7): bila transkrip lebih panjang dari limit,
+    ambil baris secara MERATA di sepanjang durasi (stride), bukan
+    400 baris pertama saja — supaya Analis Momen (LLM) melihat
+    seluruh video, bukan hanya menit-menit awal."""
+    if len(lines) <= limit:
+        picked = lines
+    else:
+        step = len(lines) / limit
+        picked = [lines[int(i * step)] for i in range(limit)]
+    return "\n".join(f"{int(ln.start)} | {ln.text}" for ln in picked)
 
 
 def analis_momen(lines: list[TranscriptLine], duration_pref: str) -> list[dict]:
