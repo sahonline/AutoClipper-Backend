@@ -3,7 +3,18 @@
 Backend untuk APK Auto Clipper. Python + FastAPI + SQLite.
 APK di HP cuma remote + monitor; backend di server/VM yang kerja.
 
-## Status: Tahap 5 selesai, ter-push ke GitHub (24 tes lolos; ekspor live terbukti)
+## Status: Tahap 6 selesai, ter-push ke GitHub (28 tes lolos)
+
+Tahap 6 backend: `app/publish.py` + tabel `publish_jobs` — rencana
+publish per platform (youtube_shorts/tiktok/facebook) dengan status
+ready/scheduled/published/failed, instruksi jalur utama tiap
+platform (Studio/Page/aplikasi), konfirmasi hasil + retry per
+platform. Buffer hanya cadangan: tanpa `BUFFER_ACCESS_TOKEN`
+menjawab jujur belum terpasang. Upload otomatis penuh via API
+(YT Data API OAuth, TikTok Posting API, FB Graph) TIDAK ada di
+tahap ini — butuh kredensial + persetujuan akun di server.
+
+## Status lama: Tahap 5 selesai, ter-push ke GitHub (24 tes lolos; ekspor live terbukti)
 
 Tahap 5 backend: `app/export.py` — ZIP per job (MP4 + thumbnail
 terpilih + metadata.json), retensi 24 jam + lazy cleanup.
