@@ -49,21 +49,28 @@ def test_generate_3_varian_dari_mp4_render(tmp_path):
 
 
 def test_trim_ditolak_bila_durasi_di_luar_aturan(tmp_path, monkeypatch):
-    """Endpoint trim: 30s harus 20-48 detik, 10 detik ditolak 422."""
-    import os
+    """Endpoint trim: 30s harus 20-48 detik, 10 detik ditolak 422.
+
+    Job dibuat langsung lewat store (tanpa POST /jobs) supaya worker
+    background tidak mengganti kandidat contoh di tengah tes —
+    di CI, worker sempat jalan (jaringan CI tembus ke YouTube) dan
+    kandidat "_1" hilang diganti hasil analisis, jadi trim 404.
+    """
     from fastapi.testclient import TestClient
 
+    from app import store
+    from app.database import connect
     from app.main import app
+
     db = tmp_path / "t.db"
     monkeypatch.setenv("AUTOCLIPPER_DB", str(db))
+    conn = connect(db)
+    job = store.create_job(
+        conn, "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "30s", "auto", "id")
+    job_id = job["job_id"]
+    conn.close()
     with TestClient(app) as client:
-        r = client.post("/api/v1/jobs", json={
-            "source_url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
-            "duration_pref": "30s",
-        })
-        assert r.status_code == 201
-        job_id = r.json()["job_id"]
-        cid = r.json()["job_id"] + "_1"  # kandidat contoh id job_1
+        cid = job_id + "_1"  # kandidat contoh id job_1
         r2 = client.post(f"/api/v1/jobs/{job_id}/candidates/{cid}/trim",
                          json={"start_seconds": 0, "end_seconds": 10})
         assert r2.status_code == 422
