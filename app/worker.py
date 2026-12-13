@@ -169,13 +169,18 @@ def render_selected(job_id: str, db_path=None):
             except Exception as exc:  # noqa: BLE001
                 _set_agent(conn, job_id, "Editor", "running",
                            f"Saran dilewati (LLM gagal: {str(exc)[:100]})")
+        # Perbaikan kecil: bersihkan error lama saat render dimulai,
+        # supaya pesan error percobaan sebelumnya tidak tetap tampil
+        # padahal job sedang rendering / sudah done.
         store.update_job(conn, job_id, status="rendering", stage="render",
-                         progress=60, message="Render dimulai")
+                         progress=60, message="Render dimulai", error=None)
+        layouts: list[str] = []
         for i, clip in enumerate(selected):
             out = str(out_dir / f"{clip['id']}.mp4")
             try:
-                pipeline.render_clip_simple(job["source_url"], clip["start_seconds"],
-                                            clip["end_seconds"], out)
+                result = pipeline.render_clip_simple(job["source_url"], clip["start_seconds"],
+                                                     clip["end_seconds"], out)
+                layouts.append(result["layout"])
             except Exception as exc:  # noqa: BLE001
                 store.update_job(conn, job_id, status="failed", stage="render",
                                  message="Render gagal", error=str(exc)[:500])
@@ -184,7 +189,12 @@ def render_selected(job_id: str, db_path=None):
             progress = 60 + int((i + 1) / len(selected) * 20)
             store.update_job(conn, job_id, progress=progress,
                              message=f"Render klip {i+1} dari {len(selected)} selesai")
-        _set_agent(conn, job_id, "Editor", "done", f"{len(selected)} klip ter-render")
+        layout_note = ", ".join(sorted(set(layouts))) or "full_frame"
+        facecam_note = ("facecam terdeteksi — split atas/bawah"
+                        if "split_top_cam" in layouts else
+                        "facecam tidak ditemukan — full-frame")
+        _set_agent(conn, job_id, "Editor", "done",
+                   f"{len(selected)} klip ter-render ({layout_note}; {facecam_note})")
         store.update_job(conn, job_id, status="done", stage="done", progress=100,
                          message="Selesai — hasil bisa diunduh")
     finally:
