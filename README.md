@@ -3,7 +3,16 @@
 Backend untuk APK Auto Clipper. Python + FastAPI + SQLite.
 APK di HP cuma remote + monitor; backend di server/VM yang kerja.
 
-## Status: Tahap 4 selesai, ter-push ke GitHub (21 tes lolos)
+## Status: Tahap 5 selesai, ter-push ke GitHub (24 tes lolos; ekspor live terbukti)
+
+Tahap 5 backend: `app/export.py` — ZIP per job (MP4 + thumbnail
+terpilih + metadata.json), retensi 24 jam + lazy cleanup.
+Endpoint `POST /export`, `GET /export` (410 bila kedaluwarsa),
+`GET /results/{filename}` (unduh 1 klip — sebelumnya URL-nya ada
+tapi rutenya belum ada). Terbukti live: ZIP 123.924 byte berisi
+clips + thumbnail-v2.png + metadata.json; unduh klip 200.
+
+## Status lama: Tahap 4 selesai, ter-push ke GitHub (21 tes lolos)
 
 Tahap 4 backend: `app/thumbnail.py` — 3 varian thumbnail 9:16 dari
 MP4 HASIL RENDER (frame asli, hanya teks komik + garis kecepatan),
