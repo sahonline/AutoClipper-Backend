@@ -94,8 +94,10 @@ def select_clips(job_id: str, payload: JobSelect,
     store.select_candidates(conn, job_id, payload.selected_clip_ids)
     if payload.editor_settings is not None:
         store.save_editor_settings(conn, job_id, payload.editor_settings)
+    # Bersihkan error lama supaya tidak tampil saat job dipilih ulang.
     return store.update_job(conn, job_id, status="selected",
-                            stage="selected", message="Klip terpilih disimpan") or job
+                            stage="selected", message="Klip terpilih disimpan",
+                            error=None) or job
 
 
 @router.post("/{job_id}/candidates/{candidate_id}/trim", response_model=CandidateOut)
@@ -211,7 +213,7 @@ def start_render(job_id: str, background: BackgroundTasks,
     # Tahap 2b: render FFmpeg sederhana di background.
     background.add_task(render_selected, job_id)
     return store.update_job(conn, job_id, status="rendering", stage="render",
-                            progress=50, message="Render dimulai") or job
+                            progress=50, message="Render dimulai", error=None) or job
 
 
 @router.get("/{job_id}/results")
@@ -228,7 +230,7 @@ def get_results(job_id: str, _auth: None = Depends(verify_token), conn=Depends(_
             clips.append({"clip_id": f.stem, "file": f.name,
                           "download_url": f"/api/v1/jobs/{job_id}/results/{f.name}"})
     return {"job_id": job_id, "status": job["status"], "clips": clips, "zip_url": None,
-            "note": "Render sederhana Tahap 2b — tanpa ASS/face tracking"}
+            "note": "Render sederhana — tanpa ASS karaoke; layout split facecam bila terdeteksi"}
 
 
 @router.get("/{job_id}/results/{filename}")
