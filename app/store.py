@@ -158,6 +158,44 @@ def select_candidates(conn: sqlite3.Connection, job_id: str, selected_ids: list[
     conn.commit()
 
 
+def create_publish_plan(conn: sqlite3.Connection, job_id: str, plan: list[dict]) -> None:
+    """Tahap 6 — simpan 1 baris publish_jobs per platform."""
+    for item in plan:
+        conn.execute(
+            "INSERT INTO publish_jobs (job_id, platform, status, schedule_at, updated_at)"
+            " VALUES (?, ?, ?, ?, ?)"
+            " ON CONFLICT(job_id, platform) DO UPDATE SET status = excluded.status,"
+            " schedule_at = excluded.schedule_at, updated_at = excluded.updated_at",
+            (job_id, item["platform"], item["status"], item.get("schedule_at"), _now()),
+        )
+    conn.commit()
+
+
+def list_publish(conn: sqlite3.Connection, job_id: str) -> list[dict]:
+    rows = conn.execute(
+        "SELECT * FROM publish_jobs WHERE job_id = ? ORDER BY id", (job_id,)
+    ).fetchall()
+    return [
+        {"platform": r["platform"], "status": r["status"],
+         "schedule_at": r["schedule_at"], "result_url": r["result_url"],
+         "error": r["error"]}
+        for r in rows
+    ]
+
+
+def update_publish(conn: sqlite3.Connection, job_id: str, platform: str,
+                   status: str, result_url: str | None = None,
+                   error: str | None = None) -> dict | None:
+    conn.execute(
+        "UPDATE publish_jobs SET status = ?, result_url = ?, error = ?,"
+        " updated_at = ? WHERE job_id = ? AND platform = ?",
+        (status, result_url, error, _now(), job_id, platform),
+    )
+    conn.commit()
+    rows = list_publish(conn, job_id)
+    return next((r for r in rows if r["platform"] == platform), None)
+
+
 def get_editor_settings(conn: sqlite3.Connection, job_id: str) -> EditorSettings:
     row = conn.execute(
         "SELECT settings_json FROM editor_settings WHERE job_id = ?", (job_id,)
